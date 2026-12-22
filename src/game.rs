@@ -4,6 +4,9 @@
 //! fan moves, onto the next higher card of its suit or home to its foundation.
 //! Twice the fans may be gathered, shuffled and dealt again in threes, and
 //! after the last deal one covered card may be pulled out: the merci.
+//!
+//! The foundations start either with the aces, or, as some families play it,
+//! with the rank of the card left over after the fans of three are dealt.
 
 use serde::{Deserialize, Serialize};
 
@@ -26,9 +29,29 @@ impl Card {
     pub fn is_red(self) -> bool {
         self.suit() % 2 == 1
     }
-    /// Whether this card may be placed on `below` in a fan: same suit, one lower.
-    pub fn stacks_on(self, below: Card) -> bool {
-        self.0 + 1 == below.0 && below.rank() != 0
+}
+
+/// What the foundations start with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash, Serialize, Deserialize)]
+pub enum Rules {
+    /// The classic game: aces, and no going round the corner from king to ace.
+    #[default]
+    Aces,
+    /// The card left over after seventeen fans of three goes home first and
+    /// sets the starting rank for every suit; the suits run on from king to ace.
+    Leftover,
+}
+
+impl Rules {
+    pub fn wraps(self) -> bool {
+        self == Rules::Leftover
+    }
+
+    /// Whether `card` may be placed on `below` in a fan: same suit, one lower.
+    pub fn stacks(self, card: Card, below: Card) -> bool {
+        card.suit() == below.suit()
+            && (card.rank() + 1) % 13 == below.rank()
+            && (self.wraps() || below.rank() != 0)
     }
 }
 
@@ -76,6 +99,11 @@ pub fn deal_fans(cards: &[Card]) -> [Vec<Card>; FANS] {
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Game {
     pub number: u32,
+    #[serde(default)]
+    pub rules: Rules,
+    /// The rank every foundation starts with: 0 for aces.
+    #[serde(default)]
+    pub base: u8,
     /// Indexed by suit.
     pub foundations: [Vec<Card>; 4],
     pub fans: [Vec<Card>; FANS],
@@ -84,19 +112,36 @@ pub struct Game {
 }
 
 impl Game {
-    /// Deal a numbered game. Aces that land on top go straight home.
-    pub fn deal(number: u32) -> Self {
+    /// Deal a numbered game. Cards that fit their foundations go straight home.
+    /// Both rules deal the same cards, so a number is the same deal in each.
+    pub fn deal(number: u32, rules: Rules) -> Self {
         let mut deck: Vec<Card> = (0..52).map(Card).collect();
         shuffle(number, 0, &mut deck);
         let mut game = Game {
             number,
+            rules,
+            base: 0,
             foundations: Default::default(),
             fans: deal_fans(&deck),
             redeals_left: REDEALS,
             merci_used: false,
         };
+        if rules == Rules::Leftover {
+            let leftover = game.fans[FANS - 1].pop().expect("52 cards leave one over");
+            game.base = leftover.rank();
+            game.foundations[leftover.suit() as usize].push(leftover);
+        }
         game.settle();
         game
+    }
+
+    /// How far into its foundation a card comes: 0 for the first, 12 for the last.
+    pub fn order(&self, card: Card) -> u8 {
+        (card.rank() + 13 - self.base) % 13
+    }
+
+    pub fn fits_home(&self, card: Card) -> bool {
+        self.order(card) as usize == self.foundations[card.suit() as usize].len()
     }
 
     pub fn cards(&self, pile: Pile) -> &[Card] {
@@ -138,12 +183,12 @@ impl Game {
             return false;
         }
         match to {
-            Pile::Foundation(i) => {
-                card.suit() as usize == i && card.rank() as usize == self.foundations[i].len()
-            }
+            Pile::Foundation(i) => card.suit() as usize == i && self.fits_home(card),
             // The merci may simply bring a card to the top of its own fan.
             Pile::Fan(i) if i == from => !top,
-            Pile::Fan(i) => self.fans[i].last().is_some_and(|&below| card.stacks_on(below)),
+            Pile::Fan(i) => {
+                self.fans[i].last().is_some_and(|&below| self.rules.stacks(card, below))
+            }
         }
     }
 
@@ -195,8 +240,8 @@ impl Game {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, fan)| Some((i, *fan.last()?)))
-                .filter(|&(_, c)| c.rank() as usize == self.foundations[c.suit() as usize].len())
-                .min_by_key(|&(_, c)| c.rank());
+                .filter(|&(_, c)| self.fits_home(c))
+                .min_by_key(|&(_, c)| self.order(c));
             let Some((i, card)) = ready else { return sent };
             self.fans[i].pop();
             self.foundations[card.suit() as usize].push(card);
@@ -233,8 +278,10 @@ impl Game {
         }
         seen.iter().all(|&s| s)
             && self.redeals_left <= REDEALS
+            && self.base < 13
+            && (self.base == 0 || self.rules == Rules::Leftover)
             && self.foundations.iter().enumerate().all(|(s, f)| {
-                f.iter().enumerate().all(|(r, c)| c.0 as usize == s * 13 + r)
+                f.iter().enumerate().all(|(i, &c)| c.suit() as usize == s && self.order(c) as usize == i)
             })
     }
 }
@@ -254,6 +301,8 @@ mod tests {
     fn empty() -> Game {
         Game {
             number: 1,
+            rules: Rules::Aces,
+            base: 0,
             foundations: Default::default(),
             fans: Default::default(),
             redeals_left: REDEALS,
@@ -263,10 +312,10 @@ mod tests {
 
     #[test]
     fn deals_are_fixed_by_their_number() {
-        let game = Game::deal(1);
+        let game = Game::deal(1, Rules::Aces);
         assert!(game.is_valid());
-        assert_eq!(game, Game::deal(1));
-        assert_ne!(game.fans, Game::deal(2).fans);
+        assert_eq!(game, Game::deal(1, Rules::Aces));
+        assert_ne!(game.fans, Game::deal(2, Rules::Aces).fans);
         let mut raw: Vec<Card> = (0..52).map(Card).collect();
         shuffle(1, 0, &mut raw);
         let sizes = deal_fans(&raw).map(|f| f.len());
@@ -283,9 +332,11 @@ mod tests {
         assert!(!g.can_move(card(S, 9), Pile::Fan(1)), "covered");
         assert!(!g.can_move(card(C, 8), Pile::Fan(0)), "covered, and wrong suit");
         assert!(!g.can_move(card(S, 2), Pile::Fan(3)), "empty fans stay empty");
-        assert!(card(C, 7).stacks_on(card(C, 8)));
-        assert!(!card(C, 7).stacks_on(card(S, 8)));
-        assert!(!card(H, 13).stacks_on(card(C, 1)), "no wrapping from king to the next suit");
+        let aces = Rules::Aces;
+        assert!(aces.stacks(card(C, 7), card(C, 8)));
+        assert!(!aces.stacks(card(C, 7), card(S, 8)));
+        assert!(!aces.stacks(card(H, 13), card(H, 1)), "no going round the corner");
+        assert!(!aces.stacks(card(H, 13), card(C, 1)));
     }
 
     #[test]
@@ -302,7 +353,7 @@ mod tests {
 
     #[test]
     fn two_redeals_then_one_merci() {
-        let mut g = Game::deal(7);
+        let mut g = Game::deal(7, Rules::Aces);
         let before: Vec<Card> = g.fans.iter().flatten().copied().collect();
         assert!(!g.merci_available());
         assert!(g.redeal().is_some());
@@ -326,11 +377,36 @@ mod tests {
 
     #[test]
     fn redeals_depend_only_on_which_cards_are_left() {
-        let mut a = Game::deal(3);
+        let mut a = Game::deal(3, Rules::Aces);
         let mut b = a.clone();
         b.fans.reverse();
         a.redeal();
         b.redeal();
         assert_eq!(a.fans, b.fans);
+    }
+
+    #[test]
+    fn the_leftover_card_sets_where_the_foundations_start() {
+        let aces = Game::deal(3614, Rules::Aces);
+        let game = Game::deal(3614, Rules::Leftover);
+        assert!(game.is_valid());
+        let leftover = aces.fans[FANS - 1][0];
+        assert_eq!(leftover.rank(), 9, "game 3614 has a 10 left over");
+        assert_eq!(game.base, 9);
+        assert_eq!(game.foundations[leftover.suit() as usize][0], leftover);
+        assert!(game.fans[FANS - 1].is_empty());
+
+        let mut g = empty();
+        g.rules = Rules::Leftover;
+        g.base = 9;
+        g.foundations[S as usize] = vec![card(S, 10), card(S, 11), card(S, 12)];
+        g.fans[0] = vec![card(H, 5), card(S, 13)];
+        g.fans[1] = vec![card(C, 5), card(H, 1)];
+        g.fans[2] = vec![card(C, 2), card(H, 13)];
+        assert_eq!(g.settle(), [card(S, 13)], "the king follows the queen home");
+        assert!(g.can_move(card(H, 13), Pile::Fan(1)), "round the corner from king to ace");
+        assert!(!g.can_move(card(H, 13), Pile::Foundation(H as usize)));
+        g.rules = Rules::Aces;
+        assert!(!g.can_move(card(H, 13), Pile::Fan(1)));
     }
 }

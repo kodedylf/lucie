@@ -18,15 +18,26 @@ foundations.
 - An empty fan stays empty.
 - Twice per game, you can gather the fans up, shuffle them and deal them again
   in threes.
-- After the last redeal, you get the merci: one covered card may be pulled out,
-  and either played or put on top of its own fan.
+- After the last redeal, you get the merci (French for "thank you"): once per
+  game, you may pull out one covered card and either play it or put it on top
+  of its own fan.
+
+### Starting at the leftover card
+
+The new game panel offers a variation that some families play. The card left
+over after seventeen fans of three is put on its foundation, and every
+foundation starts at that rank instead of the ace. If it is a 10, each suit runs
+10, J, Q, K, A, 2 … 9, and in the fans a king may go on an ace. The foundations
+keep that starting rank through both redeals. A deal number gives the same
+cards under either rule, and statistics are kept separately for each.
 
 ## Features
 
 - 100,000 numbered deals; each one, with its redeals, is the same every time
 - Hints come from a built-in solver that also plans redeals and the merci, so
-  they lead to a win and not just to a legal move. About nine in ten deals can
-  be won.
+  they lead to a win and not just to a legal move. Like a player, it only
+  redeals once no card can move. Close to nine in ten deals can be won,
+  slightly more when the foundations start at the leftover card.
 - Drag cards, or click one to send it to its spot
 - Cards that fit their foundation go home by themselves
 - Unlimited undo, and restarting the same deal
@@ -86,6 +97,7 @@ In the new game panel:
 | 0 to 9 | Type the number of a specific deal |
 | Enter | Start that deal, or a random one |
 | R | Restart the current deal |
+| L | Switch between starting at aces and at the leftover card |
 
 ## Saved data
 

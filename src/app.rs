@@ -1,7 +1,7 @@
 //! The table: layout, animation, input and drawing.
 
 use crate::art::{self, ASPECT, THEMES, Theme};
-use crate::game::{Card, FANS, Game, LAST_DEAL, Move, Pile, random_step};
+use crate::game::{Card, FANS, Game, LAST_DEAL, Move, Pile, Rules, random_step};
 use crate::solver::{self, Outcome};
 use crate::store::{Save, Session};
 use eframe::egui::{
@@ -208,14 +208,14 @@ impl Cascade {
     const GHOSTS: usize = 9;
     const GHOST_GAP: usize = 3;
 
-    fn new(layout: &Layout, area: Rect, start: f64, mut seed: u64) -> Self {
+    fn new(layout: &Layout, area: Rect, base: u8, start: f64, mut seed: u64) -> Self {
         let mut random = |low: f32, high: f32| {
             low + (high - low) * (random_step(&mut seed) % 10_000) as f32 / 10_000.0
         };
         let floor = area.bottom() - layout.card.y;
         let size = layout.card.x;
         let mut paths = Vec::new();
-        for rank in (0..13).rev() {
+        for rank in (0..13).rev().map(|order| (base + order) % 13) {
             for suit in 0..4u8 {
                 let mut pos = layout.pile(Pile::Foundation(suit as usize));
                 let direction = if random(0.0, 1.0) < 0.7 { -1.0 } else { 1.0 };
@@ -281,10 +281,10 @@ fn random_deal() -> u32 {
     (random_seed() % LAST_DEAL as u64) as u32 + 1
 }
 
-fn fresh(number: u32) -> Session {
+fn fresh(number: u32, rules: Rules) -> Session {
     Session {
         number,
-        game: Game::deal(number),
+        game: Game::deal(number, rules),
         history: Vec::new(),
         seconds: 0.0,
         counted: false,
@@ -296,11 +296,13 @@ impl App {
         let mut save = path.as_deref().map(Save::load).unwrap_or_default();
         save.theme %= THEMES.len();
         let resumed = save.session.take().filter(|s| !s.game.is_won());
+        let needs_deal = resumed.is_none();
+        let session = resumed.unwrap_or_else(|| fresh(random_deal(), save.rules));
         App {
             path,
             save,
-            needs_deal: resumed.is_none(),
-            session: resumed.unwrap_or_else(|| fresh(random_deal())),
+            needs_deal,
+            session,
             layout: Layout::default(),
             views: Vec::new(),
             textures: Vec::new(),
@@ -355,12 +357,12 @@ impl App {
         }
         if !self.session.counted {
             self.session.counted = true;
-            self.save.stats.played += 1;
+            self.save.stats(self.session.game.rules).played += 1;
         }
         let game = &self.session.game;
         if game.is_won() {
             let seconds = self.session.seconds;
-            let stats = &mut self.save.stats;
+            let stats = self.save.stats(game.rules);
             stats.won += 1;
             stats.streak += 1;
             let best = stats.best_seconds.is_none_or(|b| (seconds as u32) < b);
@@ -446,16 +448,21 @@ impl App {
     /// Start the typed deal, or a random one.
     fn new_game(&mut self, now: f64) {
         if self.session.counted && !self.session.game.is_won() {
-            self.save.stats.streak = 0;
+            self.save.stats(self.session.game.rules).streak = 0;
         }
         let number = self.typed_deal().unwrap_or_else(random_deal);
-        self.start(now, fresh(number));
+        self.start(now, fresh(number, self.save.rules));
     }
 
-    /// Back to the beginning of the same deal. It stays one game in the statistics.
+    /// Back to the beginning of the same deal, with the rules chosen in the
+    /// panel. Under the same rules it stays one game in the statistics.
     fn restart(&mut self, now: f64) {
-        let mut session = fresh(self.session.number);
-        session.counted = self.session.counted && !self.session.game.is_won();
+        let mut session = fresh(self.session.number, self.save.rules);
+        let same = session.game.rules == self.session.game.rules;
+        if self.session.counted && !same && !self.session.game.is_won() {
+            self.save.stats(self.session.game.rules).streak = 0;
+        }
+        session.counted = same && self.session.counted && !self.session.game.is_won();
         self.start(now, session);
     }
 
@@ -503,7 +510,7 @@ impl App {
                 self.plan = plan;
             }
             Outcome::Impossible => {
-                self.toast = Some(("This can no longer be won. Undo a few moves and try again.", now));
+                self.toast = Some(("No winning line from here. Undo a few moves and try again.", now));
             }
             Outcome::Unknown => {
                 self.toast = Some(("No winning line found. Undoing a few moves may help.", now));
@@ -750,6 +757,8 @@ impl App {
                 self.new_game(now);
             } else if key(Key::R) {
                 self.restart(now);
+            } else if key(Key::L) {
+                self.toggle_rules();
             }
         } else if self.drag.is_none() {
             if key(Key::Z) || key(Key::U) {
@@ -771,6 +780,14 @@ impl App {
         self.typed.clear();
         self.drag = None;
         self.hint = None;
+    }
+
+    fn toggle_rules(&mut self) {
+        self.save.rules = match self.save.rules {
+            Rules::Aces => Rules::Leftover,
+            Rules::Leftover => Rules::Aces,
+        };
+        self.store();
     }
 
     fn cycle_theme(&mut self) {
@@ -810,7 +827,7 @@ impl App {
         let mut busy = self.poll_hint(now) | self.animate(now, dt) | self.drag.is_some();
         if matches!(self.panel, Some(Panel::Won { .. })) && self.cascade.is_none() {
             if !busy {
-                self.cascade = Some(Cascade::new(&self.layout, area, now, random_seed()));
+                self.cascade = Some(Cascade::new(&self.layout, area, self.session.game.base, now, random_seed()));
             }
             busy = true;
         }
@@ -866,7 +883,15 @@ impl App {
             painter.rect_filled(rect, self.radius(), theme.raised);
             if let Pile::Foundation(i) = pile {
                 let id = self.textures[MARKERS + i].id();
-                painter.image(id, rect, FULL_UV, theme.muted.gamma_multiply(0.45));
+                let tint = theme.muted.gamma_multiply(0.45);
+                painter.image(id, rect, FULL_UV, tint);
+                // Say which rank goes first, when it is not the ace.
+                let base = self.session.game.base;
+                if base != 0 {
+                    let at = rect.center_top() + vec2(0.0, rect.height() * 0.2);
+                    let size = display(self.layout.card.x * 0.3);
+                    painter.text(at, Align2::CENTER_CENTER, art::rank_name(base), size, tint);
+                }
             }
         }
 
@@ -1064,7 +1089,13 @@ impl App {
         let at = pos2((time.right() + 16.0).max(left + 72.0), middle);
         let moves = painter.text(at, Align2::LEFT_CENTER, label, text(15.0), theme.muted);
         let at = pos2((moves.right() + 20.0).max(at.x + 92.0), middle);
-        let label = format!("Game {}", self.session.number);
+        let label = match self.session.game.rules {
+            Rules::Aces => format!("Game {}", self.session.number),
+            Rules::Leftover => {
+                let base = art::rank_name(self.session.game.base);
+                format!("Game {}, starting at {base}", self.session.number)
+            }
+        };
         painter.text(at, Align2::LEFT_CENTER, label, text(15.0), theme.muted);
 
         let playing = self.playing();
@@ -1127,7 +1158,7 @@ impl App {
         let theme = self.theme();
 
         painter.rect_filled(area, 0.0, Color32::from_black_alpha(110));
-        let rect = Rect::from_center_size(area.center(), vec2(480.0, 336.0));
+        let rect = Rect::from_center_size(area.center(), vec2(480.0, 392.0));
         let shadow =
             Shadow { offset: [0, 16], blur: 48, spread: 0, color: Color32::from_black_alpha(90) };
         painter.add(shadow.as_shape(rect, 16));
@@ -1137,7 +1168,7 @@ impl App {
             Panel::NewGame if self.session.counted => {
                 ("New game", "Leaving the current game counts as a loss.".to_owned())
             }
-            Panel::NewGame => ("New game", "About nine in ten deals can be won.".to_owned()),
+            Panel::NewGame => ("New game", "Most deals can be won.".to_owned()),
             Panel::Won { seconds, moves, best } => {
                 let best = if best { ". Your fastest yet!" } else { "." };
                 ("You won!", format!("Finished in {} with {moves} moves{best}", clock(seconds)))
@@ -1151,6 +1182,36 @@ impl App {
             Some(number) => (format!("Game {number}"), "Press Enter to play".to_owned()),
             None => ("Random game".to_owned(), format!("Or type 1 to {LAST_DEAL}")),
         };
+        // Which rules the game started from here will use.
+        let mut toggled = false;
+        for (i, (rules, name)) in
+            [(Rules::Aces, "Start at aces"), (Rules::Leftover, "Start at leftover card")]
+                .into_iter()
+                .enumerate()
+        {
+            let segment =
+                Rect::from_min_size(rect.min + vec2(28.0 + i as f32 * 218.0, 108.0), vec2(206.0, 40.0));
+            let selected = self.save.rules == rules;
+            let sense = if selected { Sense::hover() } else { Sense::click() };
+            let mut response = ui.interact(segment, ui.scope_id().with(("rules", i)), sense);
+            let (fill, ink) = if selected {
+                (theme.accent, theme.on_accent)
+            } else if response.hovered() {
+                (TILE.gamma_multiply(0.92), INK)
+            } else {
+                (TILE, GREY)
+            };
+            if !selected {
+                response = response.on_hover_cursor(CursorIcon::PointingHand);
+            }
+            painter.rect_filled(segment, 20, fill);
+            painter.text(segment.center(), Align2::CENTER_CENTER, name, text(15.0), ink);
+            toggled |= response.clicked();
+        }
+        if toggled {
+            self.toggle_rules();
+        }
+
         let restart_detail = format!("Game {} from the start", self.session.number);
         let mut chosen = None;
         for (i, (name, line)) in
@@ -1159,7 +1220,7 @@ impl App {
                 .enumerate()
         {
             let size = vec2(206.0, 112.0);
-            let tile = Rect::from_min_size(rect.min + vec2(28.0 + i as f32 * 218.0, 116.0), size);
+            let tile = Rect::from_min_size(rect.min + vec2(28.0 + i as f32 * 218.0, 160.0), size);
             let response = ui
                 .interact(tile, ui.scope_id().with(("tile", i)), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
@@ -1178,7 +1239,7 @@ impl App {
             }
         }
 
-        let stats = &self.save.stats;
+        let stats = self.save.stats(self.save.rules).clone();
         let best = stats.best_seconds.map_or("–".to_owned(), |s| clock(s as f64));
         for (i, (value, label)) in [
             (format!("{} of {}", stats.won, stats.played), "won"),
@@ -1188,7 +1249,7 @@ impl App {
         .into_iter()
         .enumerate()
         {
-            let at = rect.min + vec2(29.0 + i as f32 * 145.0, 250.0);
+            let at = rect.min + vec2(29.0 + i as f32 * 145.0, 300.0);
             painter.text(at, Align2::LEFT_TOP, value, display(24.0), INK);
             painter.text(at + vec2(0.0, 30.0), Align2::LEFT_TOP, label, text(14.0), GREY);
         }
@@ -1204,6 +1265,7 @@ impl App {
             Some(0) => self.new_game(now),
             Some(_) => self.restart(now),
             None if outside => self.panel = None,
+            None if toggled => {}
             None => return,
         }
         ui.ctx().request_repaint();
@@ -1241,7 +1303,7 @@ mod tests {
     impl Player {
         fn new(game: Game) -> Self {
             let mut app = App::new(None);
-            app.session = Session { number: game.number, game, ..fresh(1) };
+            app.session = Session { number: game.number, game, ..fresh(1, Rules::Aces) };
             app.needs_deal = false;
             let ctx = egui::Context::default();
             install_fonts(&ctx);
@@ -1336,7 +1398,7 @@ mod tests {
 
     /// Fan 0 is K♠ 7♥, fan 1 is 8♥, and every ace is buried.
     fn position() -> Game {
-        let mut game = Game::deal(1);
+        let mut game = Game::deal(1, Rules::Aces);
         let placed = [card(0, 13), card(1, 7), card(1, 8)];
         let mut rest: Vec<Card> = (0..52).map(Card).filter(|c| !placed.contains(c)).collect();
         rest.sort_by_key(|c| c.rank());
@@ -1413,7 +1475,7 @@ mod tests {
 
     #[test]
     fn redealing_gathers_the_fans_and_deals_them_again() {
-        let mut p = Player::new(Game::deal(5));
+        let mut p = Player::new(Game::deal(5, Rules::Aces));
         let spot = p.app.redeal_rect().center();
         p.click(spot);
         assert_eq!(p.game().redeals_left, REDEALS - 1);
@@ -1445,7 +1507,7 @@ mod tests {
         p.key(Key::Backspace);
         p.key(Key::Backspace);
         p.key(Key::Enter);
-        assert_eq!(*p.game(), Game::deal(617));
+        assert_eq!(*p.game(), Game::deal(617, Rules::Aces));
         assert!(p.app.panel.is_none());
         assert_eq!((p.app.save.stats.played, p.app.save.stats.streak), (1, 0));
         p.wait(3.0);
@@ -1453,26 +1515,61 @@ mod tests {
     }
 
     #[test]
+    fn the_leftover_rule_is_chosen_in_the_panel_and_counted_apart() {
+        let mut p = Player::new(position());
+        p.key(Key::N);
+        p.key(Key::L);
+        p.text("3614");
+        p.key(Key::Enter);
+        assert_eq!(*p.game(), Game::deal(3614, Rules::Leftover));
+        assert_eq!(p.app.save.rules, Rules::Leftover, "remembered for next time");
+        p.wait(3.0);
+        assert!(p.settled());
+        p.key(Key::D);
+        p.wait(3.0);
+        assert_eq!((p.app.save.leftover_stats.played, p.app.save.stats.played), (1, 0));
+        p.app.save.leftover_stats.streak = 3;
+
+        // Restarting with the other rules is a new game, and ends the streak.
+        p.key(Key::N);
+        p.key(Key::L);
+        p.key(Key::R);
+        assert_eq!(*p.game(), Game::deal(3614, Rules::Aces));
+        assert_eq!(p.app.save.leftover_stats.streak, 0);
+        assert!(!p.app.session.counted);
+    }
+
+    #[test]
     fn restart_keeps_the_deal_and_the_statistics() {
-        let mut p = Player::new(Game::deal(1));
+        let mut p = Player::new(Game::deal(1, Rules::Aces));
         p.key(Key::D);
         p.wait(3.0);
         p.key(Key::N);
         p.key(Key::R);
-        assert_eq!(*p.game(), Game::deal(1));
+        assert_eq!(*p.game(), Game::deal(1, Rules::Aces));
         assert!(p.app.session.history.is_empty());
         p.wait(3.0);
         p.key(Key::D);
         assert_eq!(p.app.save.stats.played, 1);
     }
 
-    /// Press H and make the suggested move, over and over, until the game is won.
     #[test]
     fn following_hints_wins_the_game() {
+        follow_hints(Rules::Aces);
+    }
+
+    #[test]
+    fn following_hints_wins_when_the_leftover_card_starts_the_foundations() {
+        follow_hints(Rules::Leftover);
+    }
+
+    /// Press H and make the suggested move, over and over, until the game is won.
+    fn follow_hints(rules: Rules) {
         let number = (1..)
-            .find(|&n| matches!(solver::solve(&Game::deal(n)), Outcome::Solved(_)))
+            .find(|&n| matches!(solver::solve(&Game::deal(n, rules)), Outcome::Solved(_)))
             .unwrap();
-        let mut p = Player::new(Game::deal(number));
+        let mut p = Player::new(Game::deal(number, rules));
+        p.app.save.rules = rules;
         for _ in 0..300 {
             if p.game().is_won() {
                 break;
@@ -1493,11 +1590,12 @@ mod tests {
         assert!(p.game().is_won());
         p.wait(25.0);
         assert!(p.app.cascade.is_some());
-        assert_eq!(p.app.save.stats.won, 1);
-        assert_eq!(p.app.save.stats.streak, 1);
+        assert_eq!(p.app.save.stats(rules).won, 1);
+        assert_eq!(p.app.save.stats(rules).streak, 1);
         p.key(Key::Enter);
         assert!(!p.game().is_won());
-        assert_eq!(p.app.save.stats.streak, 1);
+        assert_eq!(p.app.save.stats(rules).streak, 1);
+        assert_eq!(p.game().rules, rules);
     }
 
     #[test]

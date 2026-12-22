@@ -29,6 +29,9 @@ struct Position {
     home: [u8; 4],
     redeals: u8,
     merci: bool,
+    /// The rank the foundations start with, and whether kings go on aces.
+    base: u8,
+    wraps: bool,
 }
 
 struct Node {
@@ -46,6 +49,8 @@ impl Position {
             home: std::array::from_fn(|s| game.foundations[s].len() as u8),
             redeals: game.redeals_left,
             merci: game.merci_available(),
+            base: game.base,
+            wraps: game.rules.wraps(),
         };
         for (slot, card) in p.cards.iter_mut().zip(game.fans.iter().flatten()) {
             *slot = card.0;
@@ -98,8 +103,13 @@ impl Position {
         mix(mix(fans, flags), 5)
     }
 
+    /// How far into its foundation a card comes, as `Game::order`.
+    fn order(&self, card: u8) -> u8 {
+        (card % 13 + 13 - self.base) % 13
+    }
+
     fn fits_home(&self, card: u8) -> bool {
-        self.home[card as usize / 13] == card % 13
+        self.home[card as usize / 13] == self.order(card)
     }
 
     /// Mirrors `Game::settle`.
@@ -123,9 +133,10 @@ impl Position {
                 let below = &fan[..at];
                 // A card on a lower one of its own suit has to find somewhere
                 // else to go before that one can get home.
-                if below.iter().any(|&b| b / 13 == card / 13 && b < card) {
+                let order = self.order(card);
+                if below.iter().any(|&b| b / 13 == card / 13 && self.order(b) < order) {
                     score += 15;
-                } else if below.iter().any(|&b| b % 13 < card % 13) {
+                } else if below.iter().any(|&b| self.order(b) < order) {
                     score += 2;
                 }
             }
@@ -139,15 +150,20 @@ impl Position {
             next.settle();
             visit(next, step);
         };
+        // The one card this card can go on, mirroring `Rules::stacks`.
         let onto = |card: u8, skip: usize| {
-            (card % 13 != 12)
-                .then(|| (0..FANS).find(|&f| f != skip && self.top(f) == Some(card + 1)))
+            let rank = (card % 13 + 1) % 13;
+            let below = card / 13 * 13 + rank;
+            (self.wraps || rank != 0)
+                .then(|| (0..FANS).find(|&f| f != skip && self.top(f) == Some(below)))
                 .flatten()
         };
 
+        let mut stuck = true;
         for from in 0..FANS {
             let Some(top) = self.top(from) else { continue };
             if let Some(to) = onto(top, from) {
+                stuck = false;
                 let mut next = *self;
                 next.remove(from, self.heights[from] as usize - 1);
                 next.push(to, top);
@@ -179,10 +195,13 @@ impl Position {
             }
         }
 
-        if self.redeals > 0 {
+        // Redeal only once the cards are played out, as a player would. The
+        // shuffle is fixed, so redealing early would use knowledge of the
+        // cards to come that the player does not have.
+        if self.redeals > 0 && stuck {
             // Ascending, as `Game::redeal` sorts them before shuffling.
             let mut cards: Vec<Card> =
-                (0..52u8).filter(|&c| c % 13 >= self.home[c as usize / 13]).map(Card).collect();
+                (0..52u8).filter(|&c| self.order(c) >= self.home[c as usize / 13]).map(Card).collect();
             let mut next = *self;
             next.redeals -= 1;
             next.merci = next.redeals == 0;
@@ -241,11 +260,21 @@ pub fn solve(game: &Game) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::Rules;
+
+    #[test]
+    fn solutions_win_under_the_real_rules() {
+        solve_many(Rules::Aces);
+    }
+
+    #[test]
+    fn solutions_win_when_the_leftover_card_starts_the_foundations() {
+        solve_many(Rules::Leftover);
+    }
 
     /// Solve many deals and replay each solution through the real rules, which
     /// must accept every move and end in a win.
-    #[test]
-    fn solutions_win_under_the_real_rules() {
+    fn solve_many(rules: Rules) {
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
         let numbers: Vec<u32> = (0..400).map(|i| 1 + i * 250).collect();
         let mut results = Vec::new();
@@ -255,12 +284,16 @@ mod tests {
                 .map(|chunk| {
                     scope.spawn(move || {
                         let solve_one = |&number: &u32| {
-                            let mut game = Game::deal(number);
+                            let mut game = Game::deal(number, rules);
                             let clock = std::time::Instant::now();
                             let outcome = solve(&game);
                             let seconds = clock.elapsed().as_secs_f64();
                             if let Outcome::Solved(moves) = &outcome {
                                 for &step in moves {
+                                    assert!(
+                                        step != Move::Redeal || !game.can_play(),
+                                        "deal {number} redeals with moves left"
+                                    );
                                     assert!(
                                         game.apply(step).is_some(),
                                         "illegal {step:?} in deal {number}"
@@ -282,7 +315,7 @@ mod tests {
         let slowest = results.iter().map(|r| r.1).fold(0.0, f64::max);
         let total: f64 = results.iter().map(|r| r.1).sum();
         println!(
-            "solved {}, impossible {}, unknown {}, slowest {slowest:.2}s, mean {:.3}s",
+            "{rules:?}: solved {}, impossible {}, unknown {}, slowest {slowest:.2}s, mean {:.3}s",
             count(|o| matches!(o, Outcome::Solved(_))),
             count(|o| *o == Outcome::Impossible),
             count(|o| *o == Outcome::Unknown),
@@ -294,7 +327,7 @@ mod tests {
     #[test]
     fn dead_positions_are_recognised() {
         // Each fan holds a suit with its ace buried under the king.
-        let mut game = Game::deal(1);
+        let mut game = Game::deal(1, Rules::Aces);
         game.foundations = Default::default();
         game.fans = Default::default();
         for suit in 0..4u8 {
@@ -309,7 +342,7 @@ mod tests {
 
     #[test]
     fn a_single_merci_can_save_the_game() {
-        let mut game = Game::deal(1);
+        let mut game = Game::deal(1, Rules::Aces);
         game.foundations = Default::default();
         game.fans = Default::default();
         for suit in 0..4u8 {
@@ -324,3 +357,4 @@ mod tests {
         assert_eq!(moves.len(), 1);
     }
 }
+
