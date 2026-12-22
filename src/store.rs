@@ -29,8 +29,9 @@ pub struct Save {
     pub session: Option<Session>,
     /// Games where the foundations start with the aces.
     pub stats: Stats,
-    /// Games where the leftover card starts them, counted on their own.
-    pub leftover_stats: Stats,
+    /// Games under the house rules, counted on their own.
+    #[serde(alias = "leftover_stats")]
+    pub house_stats: Stats,
     /// The rules for the next new game.
     pub rules: Rules,
     /// Starts on plum, so the game is easy to tell apart from Solitaire and FreeCell.
@@ -41,7 +42,7 @@ impl Save {
     pub fn stats(&mut self, rules: Rules) -> &mut Stats {
         match rules {
             Rules::Aces => &mut self.stats,
-            Rules::Leftover => &mut self.leftover_stats,
+            Rules::House => &mut self.house_stats,
         }
     }
 

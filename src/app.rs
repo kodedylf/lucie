@@ -374,9 +374,9 @@ impl App {
             self.cascade = None;
         } else if !game.can_play() {
             self.toast = Some(if game.redeals_left > 0 {
-                ("No moves left. Redeal to carry on.", now)
+                ("No useful moves left. Redeal to carry on.", now)
             } else {
-                ("No moves left. Undo a few, or start a new game.", now)
+                ("No useful moves left. Undo a few, or start a new game.", now)
             });
         } else if game.merci_available() && matches!(step, Move::Redeal) {
             self.toast = Some(("Last deal. You may now pull out one covered card.", now));
@@ -784,8 +784,8 @@ impl App {
 
     fn toggle_rules(&mut self) {
         self.save.rules = match self.save.rules {
-            Rules::Aces => Rules::Leftover,
-            Rules::Leftover => Rules::Aces,
+            Rules::Aces => Rules::House,
+            Rules::House => Rules::Aces,
         };
         self.store();
     }
@@ -1091,9 +1091,9 @@ impl App {
         let at = pos2((moves.right() + 20.0).max(at.x + 92.0), middle);
         let label = match self.session.game.rules {
             Rules::Aces => format!("Game {}", self.session.number),
-            Rules::Leftover => {
+            Rules::House => {
                 let base = art::rank_name(self.session.game.base);
-                format!("Game {}, starting at {base}", self.session.number)
+                format!("Game {}, {}, starting at {base}", self.session.number, Rules::House.name())
             }
         };
         painter.text(at, Align2::LEFT_CENTER, label, text(15.0), theme.muted);
@@ -1185,7 +1185,7 @@ impl App {
         // Which rules the game started from here will use.
         let mut toggled = false;
         for (i, (rules, name)) in
-            [(Rules::Aces, "Start at aces"), (Rules::Leftover, "Start at leftover card")]
+            [Rules::Aces, Rules::House].map(|r| (r, r.name()))
                 .into_iter()
                 .enumerate()
         {
@@ -1515,27 +1515,27 @@ mod tests {
     }
 
     #[test]
-    fn the_leftover_rule_is_chosen_in_the_panel_and_counted_apart() {
+    fn house_rules_are_chosen_in_the_panel_and_counted_apart() {
         let mut p = Player::new(position());
         p.key(Key::N);
         p.key(Key::L);
         p.text("3614");
         p.key(Key::Enter);
-        assert_eq!(*p.game(), Game::deal(3614, Rules::Leftover));
-        assert_eq!(p.app.save.rules, Rules::Leftover, "remembered for next time");
+        assert_eq!(*p.game(), Game::deal(3614, Rules::House));
+        assert_eq!(p.app.save.rules, Rules::House, "remembered for next time");
         p.wait(3.0);
         assert!(p.settled());
         p.key(Key::D);
         p.wait(3.0);
-        assert_eq!((p.app.save.leftover_stats.played, p.app.save.stats.played), (1, 0));
-        p.app.save.leftover_stats.streak = 3;
+        assert_eq!((p.app.save.house_stats.played, p.app.save.stats.played), (1, 0));
+        p.app.save.house_stats.streak = 3;
 
         // Restarting with the other rules is a new game, and ends the streak.
         p.key(Key::N);
         p.key(Key::L);
         p.key(Key::R);
         assert_eq!(*p.game(), Game::deal(3614, Rules::Aces));
-        assert_eq!(p.app.save.leftover_stats.streak, 0);
+        assert_eq!(p.app.save.house_stats.streak, 0);
         assert!(!p.app.session.counted);
     }
 
@@ -1559,8 +1559,8 @@ mod tests {
     }
 
     #[test]
-    fn following_hints_wins_when_the_leftover_card_starts_the_foundations() {
-        follow_hints(Rules::Leftover);
+    fn following_hints_wins_under_the_house_rules() {
+        follow_hints(Rules::House);
     }
 
     /// Press H and make the suggested move, over and over, until the game is won.

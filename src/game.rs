@@ -31,27 +31,36 @@ impl Card {
     }
 }
 
-/// What the foundations start with.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash, Serialize, Deserialize)]
 pub enum Rules {
-    /// The classic game: aces, and no going round the corner from king to ace.
+    /// The classic game: the foundations start with the aces, and a card goes
+    /// on the next higher card of its suit in the fans.
     #[default]
     Aces,
-    /// The card left over after seventeen fans of three goes home first and
-    /// sets the starting rank for every suit; the suits run on from king to ace.
-    Leftover,
+    /// The Roed house rules. The card left over after seventeen fans of three
+    /// goes home first and sets the starting rank for every suit, which runs on
+    /// from king to ace. In the fans a card goes on the next higher or the next
+    /// lower card of its suit, and kings and aces are neighbours.
+    #[serde(alias = "Leftover")]
+    House,
 }
 
 impl Rules {
-    pub fn wraps(self) -> bool {
-        self == Rules::Leftover
+    pub fn name(self) -> &'static str {
+        match self {
+            Rules::Aces => "Standard rules",
+            Rules::House => "Roed house rules",
+        }
     }
 
-    /// Whether `card` may be placed on `below` in a fan: same suit, one lower.
+    /// Whether `card` may be placed on `below` in a fan.
     pub fn stacks(self, card: Card, below: Card) -> bool {
+        let next = |a: Card, b: Card| (a.rank() + 1) % 13 == b.rank();
         card.suit() == below.suit()
-            && (card.rank() + 1) % 13 == below.rank()
-            && (self.wraps() || below.rank() != 0)
+            && match self {
+                Rules::Aces => next(card, below) && below.rank() != 0,
+                Rules::House => next(card, below) || next(below, card),
+            }
     }
 }
 
@@ -126,7 +135,7 @@ impl Game {
             redeals_left: REDEALS,
             merci_used: false,
         };
-        if rules == Rules::Leftover {
+        if rules == Rules::House {
             let leftover = game.fans[FANS - 1].pop().expect("52 cards leave one over");
             game.base = leftover.rank();
             game.foundations[leftover.suit() as usize].push(leftover);
@@ -258,9 +267,17 @@ impl Game {
             .find(|&to| self.can_move(card, to))
     }
 
-    /// Whether any card can move, leaving redeals aside.
+    /// Whether any card can make a move that gets somewhere, leaving redeals
+    /// aside. Under the house rules a card can shuttle between its two
+    /// neighbours; a move that could simply be taken back does not count.
     pub fn can_play(&self) -> bool {
-        self.fans.iter().flatten().any(|&card| self.best_target(card).is_some())
+        self.fans.iter().any(|fan| {
+            fan.iter().enumerate().any(|(i, &card)| {
+                let top = i + 1 == fan.len();
+                let back = top && i > 0 && self.rules.stacks(card, fan[i - 1]);
+                Self::piles().any(|to| self.can_move(card, to) && !(back && matches!(to, Pile::Fan(_))))
+            })
+        })
     }
 
     pub fn is_won(&self) -> bool {
@@ -279,7 +296,7 @@ impl Game {
         seen.iter().all(|&s| s)
             && self.redeals_left <= REDEALS
             && self.base < 13
-            && (self.base == 0 || self.rules == Rules::Leftover)
+            && (self.base == 0 || self.rules == Rules::House)
             && self.foundations.iter().enumerate().all(|(s, f)| {
                 f.iter().enumerate().all(|(i, &c)| c.suit() as usize == s && self.order(c) as usize == i)
             })
@@ -386,9 +403,9 @@ mod tests {
     }
 
     #[test]
-    fn the_leftover_card_sets_where_the_foundations_start() {
+    fn house_rules_start_at_the_leftover_card_and_build_both_ways() {
         let aces = Game::deal(3614, Rules::Aces);
-        let game = Game::deal(3614, Rules::Leftover);
+        let game = Game::deal(3614, Rules::House);
         assert!(game.is_valid());
         let leftover = aces.fans[FANS - 1][0];
         assert_eq!(leftover.rank(), 9, "game 3614 has a 10 left over");
@@ -397,7 +414,7 @@ mod tests {
         assert!(game.fans[FANS - 1].is_empty());
 
         let mut g = empty();
-        g.rules = Rules::Leftover;
+        g.rules = Rules::House;
         g.base = 9;
         g.foundations[S as usize] = vec![card(S, 10), card(S, 11), card(S, 12)];
         g.fans[0] = vec![card(H, 5), card(S, 13)];
@@ -405,6 +422,10 @@ mod tests {
         g.fans[2] = vec![card(C, 2), card(H, 13)];
         assert_eq!(g.settle(), [card(S, 13)], "the king follows the queen home");
         assert!(g.can_move(card(H, 13), Pile::Fan(1)), "round the corner from king to ace");
+        assert!(g.rules.stacks(card(C, 5), card(C, 4)), "upwards too");
+        assert!(g.rules.stacks(card(H, 1), card(H, 13)));
+        assert!(!g.rules.stacks(card(C, 5), card(S, 4)));
+        assert!(!g.rules.stacks(card(C, 5), card(C, 7)));
         assert!(!g.can_move(card(H, 13), Pile::Foundation(H as usize)));
         g.rules = Rules::Aces;
         assert!(!g.can_move(card(H, 13), Pile::Fan(1)));

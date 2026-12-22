@@ -22,22 +22,28 @@ foundations.
   game, you may pull out one covered card and either play it or put it on top
   of its own fan.
 
-### Starting at the leftover card
+### Roed house rules
 
-The new game panel offers a variation that some families play. The card left
-over after seventeen fans of three is put on its foundation, and every
-foundation starts at that rank instead of the ace. If it is a 10, each suit runs
-10, J, Q, K, A, 2 … 9, and in the fans a king may go on an ace. The foundations
-keep that starting rank through both redeals. A deal number gives the same
-cards under either rule, and statistics are kept separately for each.
+The new game panel also offers the Roed family's house rules:
+
+- The card left over after seventeen fans of three is put on its foundation,
+  and every foundation starts at that rank instead of the ace. If it is a 10,
+  each suit runs 10, J, Q, K, A, 2 … 9. The foundations keep that starting rank
+  through both redeals.
+- In the fans a card goes on the next higher or the next lower card of its
+  suit, so 5♣ may go on 4♣ as well as on 6♣. A king and an ace of the same suit
+  count as neighbours.
+
+A deal number gives the same cards under either rules, and statistics are kept
+separately for each.
 
 ## Features
 
 - 100,000 numbered deals; each one, with its redeals, is the same every time
 - Hints come from a built-in solver that also plans redeals and the merci, so
   they lead to a win and not just to a legal move. Like a player, it only
-  redeals once no card can move. Close to nine in ten deals can be won,
-  slightly more when the foundations start at the leftover card.
+  redeals once no card can make a move that gets anywhere. Close to nine in
+  ten deals can be won, and more under the house rules.
 - Drag cards, or click one to send it to its spot
 - Cards that fit their foundation go home by themselves
 - Unlimited undo, and restarting the same deal
@@ -97,7 +103,7 @@ In the new game panel:
 | 0 to 9 | Type the number of a specific deal |
 | Enter | Start that deal, or a random one |
 | R | Restart the current deal |
-| L | Switch between starting at aces and at the leftover card |
+| L | Switch between the standard rules and the Roed house rules |
 
 ## Saved data
 

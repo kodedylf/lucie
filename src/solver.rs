@@ -5,7 +5,7 @@
 //! redeals are shuffled the same way for the solver as for the player, so it
 //! can look past them.
 
-use crate::game::{Card, FANS, Game, Move, Pile, REDEALS, shuffle};
+use crate::game::{Card, FANS, Game, Move, Pile, REDEALS, Rules, shuffle};
 use std::collections::{BinaryHeap, HashSet};
 
 #[derive(Clone, PartialEq, Debug)]
@@ -31,7 +31,7 @@ struct Position {
     merci: bool,
     /// The rank the foundations start with, and whether kings go on aces.
     base: u8,
-    wraps: bool,
+    house: bool,
 }
 
 struct Node {
@@ -50,7 +50,7 @@ impl Position {
             redeals: game.redeals_left,
             merci: game.merci_available(),
             base: game.base,
-            wraps: game.rules.wraps(),
+            house: game.rules == Rules::House,
         };
         for (slot, card) in p.cards.iter_mut().zip(game.fans.iter().flatten()) {
             *slot = card.0;
@@ -150,22 +150,29 @@ impl Position {
             next.settle();
             visit(next, step);
         };
-        // The one card this card can go on, mirroring `Rules::stacks`.
+        // Mirrors `Rules::stacks`.
+        let house = self.house;
+        let stacks = |card: u8, below: u8| {
+            let next = |a: u8, b: u8| (a % 13 + 1) % 13 == b % 13;
+            card / 13 == below / 13
+                && if house {
+                    next(card, below) || next(below, card)
+                } else {
+                    next(card, below) && !below.is_multiple_of(13)
+                }
+        };
         let onto = |card: u8, skip: usize| {
-            let rank = (card % 13 + 1) % 13;
-            let below = card / 13 * 13 + rank;
-            (self.wraps || rank != 0)
-                .then(|| (0..FANS).find(|&f| f != skip && self.top(f) == Some(below)))
-                .flatten()
+            (0..FANS).filter(move |&f| f != skip && self.top(f).is_some_and(|t| stacks(card, t)))
         };
 
+        // Stuck means no move but ones that could be taken straight back.
         let mut stuck = true;
         for from in 0..FANS {
             let Some(top) = self.top(from) else { continue };
-            if let Some(to) = onto(top, from) {
-                stuck = false;
+            for to in onto(top, from) {
                 let mut next = *self;
                 next.remove(from, self.heights[from] as usize - 1);
+                stuck &= next.top(from).is_some_and(|under| stacks(top, under));
                 next.push(to, top);
                 emit(next, Move::Play { card: Card(top), to: Pile::Fan(to) });
             }
@@ -183,7 +190,7 @@ impl Position {
                         next.home[card as usize / 13] += 1;
                         emit(next, play(Pile::Foundation(card as usize / 13)));
                     }
-                    if let Some(to) = onto(card, from) {
+                    for to in onto(card, from) {
                         let mut next = without;
                         next.push(to, card);
                         emit(next, play(Pile::Fan(to)));
@@ -260,7 +267,6 @@ pub fn solve(game: &Game) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::game::Rules;
 
     #[test]
     fn solutions_win_under_the_real_rules() {
@@ -268,8 +274,8 @@ mod tests {
     }
 
     #[test]
-    fn solutions_win_when_the_leftover_card_starts_the_foundations() {
-        solve_many(Rules::Leftover);
+    fn solutions_win_under_the_house_rules() {
+        solve_many(Rules::House);
     }
 
     /// Solve many deals and replay each solution through the real rules, which
