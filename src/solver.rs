@@ -1,18 +1,23 @@
 //! Finds a winning line from any position, so hints are always real progress.
 //!
 //! A best-first search over compact positions: it always explores the position
-//! that looks closest to won, and never visits the same position twice. The
-//! redeals are shuffled the same way for the solver as for the player, so it
-//! can look past them.
+//! that looks closest to won, and never visits the same position twice.
+//!
+//! It looks no further than the current deal. The redeals are shuffled the
+//! same way every time, so it could see the cards to come, but the player
+//! cannot. Before the last deal it plays the deal out instead, leaving as many
+//! cards home as it can, and then suggests the redeal.
 
-use crate::game::{Card, FANS, Game, Move, Pile, REDEALS, Rules, shuffle};
+use crate::game::{Card, FANS, Game, Move, Pile, Rules};
 use std::collections::{BinaryHeap, HashSet};
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Outcome {
     /// The moves to play, in order.
     Solved(Vec<Move>),
-    /// Every reachable position was tried.
+    /// No win in this deal: the moves that play it out, ending with the redeal.
+    Redeal(Vec<Move>),
+    /// Every reachable position was tried, in the last deal.
     Impossible,
     /// Gave up after `LIMIT` positions.
     Unknown,
@@ -144,8 +149,10 @@ impl Position {
         score + 3 * self.redeals as u32 + 2 * self.merci as u32
     }
 
-    /// `number` is the deal's, which the shuffle needs but positions do not carry.
-    fn successors(&self, number: u32, mut visit: impl FnMut(Position, Move)) {
+    /// Calls `visit` for every move. Returns whether the player is stuck: no
+    /// move left but ones that could be taken straight back, so a player
+    /// would redeal here.
+    fn successors(&self, mut visit: impl FnMut(Position, Move)) -> bool {
         let mut emit = |mut next: Position, step: Move| {
             next.settle();
             visit(next, step);
@@ -202,25 +209,7 @@ impl Position {
             }
         }
 
-        // Redeal only once the cards are played out, as a player would. The
-        // shuffle is fixed, so redealing early would use knowledge of the
-        // cards to come that the player does not have.
-        if self.redeals > 0 && stuck {
-            // Ascending, as `Game::redeal` sorts them before shuffling.
-            let mut cards: Vec<Card> =
-                (0..52u8).filter(|&c| self.order(c) >= self.home[c as usize / 13]).map(Card).collect();
-            let mut next = *self;
-            next.redeals -= 1;
-            next.merci = next.redeals == 0;
-            shuffle(number, REDEALS - next.redeals, &mut cards);
-            next.heights = [0; FANS];
-            for (fan, three) in cards.chunks(3).enumerate() {
-                for &card in three {
-                    next.push(fan, card.0);
-                }
-            }
-            emit(next, Move::Redeal);
-        }
+        stuck
     }
 }
 
@@ -234,34 +223,85 @@ pub fn solve(game: &Game) -> Outcome {
     // Highest first: lowest score, then the most recently found.
     let mut queue = BinaryHeap::from([(0i64, 0u32)]);
     let mut winner = None;
+    // The best place to redeal from: most cards home, then fewest moves.
+    let mut redeal_from: Option<(u32, u32, u32)> = None;
+    let path = |nodes: &[Node], mut at: u32| {
+        let mut moves = Vec::new();
+        while let Some(step) = nodes[at as usize].step {
+            moves.push(step);
+            at = nodes[at as usize].parent;
+        }
+        moves.reverse();
+        moves
+    };
 
     while let Some((_, at)) = queue.pop() {
-        let (position, depth) = (nodes[at as usize].position, nodes[at as usize].depth + 1);
-        position.successors(game.number, |next, step| {
+        let node = &nodes[at as usize];
+        let (position, depth) = (node.position, node.depth);
+        let stuck = position.successors(|next, step| {
             if winner.is_some() || !seen.insert(next.key()) {
                 return;
             }
             let id = nodes.len() as u32;
-            nodes.push(Node { position: next, parent: at, step: Some(step), depth });
-            queue.push((-(next.distance() as i64 * 2 + depth as i64), id));
+            nodes.push(Node { position: next, parent: at, step: Some(step), depth: depth + 1 });
+            queue.push((-(next.distance() as i64 * 2 + depth as i64 + 1), id));
             if next.won() {
                 winner = Some(id);
             }
         });
-        if let Some(mut at) = winner {
-            let mut moves = Vec::new();
-            while let Some(step) = nodes[at as usize].step {
-                moves.push(step);
-                at = nodes[at as usize].parent;
+        if let Some(id) = winner {
+            return Outcome::Solved(path(&nodes, id));
+        }
+        if stuck && position.redeals > 0 {
+            let home = position.home.iter().map(|&h| h as u32).sum::<u32>();
+            if redeal_from.is_none_or(|(h, d, _)| (home, std::cmp::Reverse(depth)) > (h, std::cmp::Reverse(d))) {
+                redeal_from = Some((home, depth, at));
             }
-            moves.reverse();
-            return Outcome::Solved(moves);
         }
         if nodes.len() > LIMIT {
-            return Outcome::Unknown;
+            break;
         }
     }
-    Outcome::Impossible
+    let exhausted = queue.is_empty();
+    match redeal_from {
+        Some((_, _, at)) => {
+            let mut moves = path(&nodes, at);
+            moves.push(Move::Redeal);
+            Outcome::Redeal(moves)
+        }
+        // Cards that only shuttle to and fro, with nowhere to settle.
+        None if start.redeals > 0 && exhausted => Outcome::Redeal(vec![Move::Redeal]),
+        None if exhausted => Outcome::Impossible,
+        None => Outcome::Unknown,
+    }
+}
+
+/// Follow the hints from here to the end of the game, as a player pressing H
+/// and making each suggested move would. Returns the moves if they win.
+#[cfg(test)]
+pub fn follow(game: &Game) -> Option<Vec<Move>> {
+    let mut game = game.clone();
+    let mut line = Vec::new();
+    loop {
+        let (moves, done) = match solve(&game) {
+            Outcome::Solved(moves) => (moves, true),
+            Outcome::Redeal(moves) => (moves, false),
+            Outcome::Impossible | Outcome::Unknown => return None,
+        };
+        for step in moves {
+            assert!(
+                step != Move::Redeal || !game.can_play(),
+                "deal {} redeals with moves left",
+                game.number
+            );
+            assert!(game.apply(step).is_some(), "illegal {step:?} in deal {}", game.number);
+            line.push(step);
+        }
+        if done {
+            assert!(game.is_won(), "deal {} not won", game.number);
+            return Some(line);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -269,18 +309,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn solutions_win_under_the_real_rules() {
-        solve_many(Rules::Aces);
+    fn hints_win_under_the_standard_rules() {
+        follow_many(Rules::Aces);
     }
 
     #[test]
-    fn solutions_win_under_the_house_rules() {
-        solve_many(Rules::House);
+    fn hints_win_under_the_house_rules() {
+        follow_many(Rules::House);
     }
 
-    /// Solve many deals and replay each solution through the real rules, which
-    /// must accept every move and end in a win.
-    fn solve_many(rules: Rules) {
+    /// Follow the hints through many games. `follow` checks every move against
+    /// the real rules, and that each win really is one.
+    fn follow_many(rules: Rules) {
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
         let numbers: Vec<u32> = (0..400).map(|i| 1 + i * 250).collect();
         let mut results = Vec::new();
@@ -289,27 +329,12 @@ mod tests {
                 .chunks(numbers.len().div_ceil(threads))
                 .map(|chunk| {
                     scope.spawn(move || {
-                        let solve_one = |&number: &u32| {
-                            let mut game = Game::deal(number, rules);
+                        let play = |&number: &u32| {
                             let clock = std::time::Instant::now();
-                            let outcome = solve(&game);
-                            let seconds = clock.elapsed().as_secs_f64();
-                            if let Outcome::Solved(moves) = &outcome {
-                                for &step in moves {
-                                    assert!(
-                                        step != Move::Redeal || !game.can_play(),
-                                        "deal {number} redeals with moves left"
-                                    );
-                                    assert!(
-                                        game.apply(step).is_some(),
-                                        "illegal {step:?} in deal {number}"
-                                    );
-                                }
-                                assert!(game.is_won(), "deal {number} not won");
-                            }
-                            (outcome, seconds)
+                            let won = follow(&Game::deal(number, rules)).is_some();
+                            (won, clock.elapsed().as_secs_f64())
                         };
-                        chunk.iter().map(solve_one).collect::<Vec<_>>()
+                        chunk.iter().map(play).collect::<Vec<_>>()
                     })
                 })
                 .collect();
@@ -317,17 +342,23 @@ mod tests {
                 results.extend(worker.join().unwrap());
             }
         });
-        let count = |f: fn(&Outcome) -> bool| results.iter().filter(|r| f(&r.0)).count();
+        let won = results.iter().filter(|r| r.0).count();
         let slowest = results.iter().map(|r| r.1).fold(0.0, f64::max);
         let total: f64 = results.iter().map(|r| r.1).sum();
         println!(
-            "{rules:?}: solved {}, impossible {}, unknown {}, slowest {slowest:.2}s, mean {:.3}s",
-            count(|o| matches!(o, Outcome::Solved(_))),
-            count(|o| *o == Outcome::Impossible),
-            count(|o| *o == Outcome::Unknown),
+            "{rules:?}: won {won} of {}, slowest game {slowest:.2}s, mean {:.3}s",
+            results.len(),
             total / results.len() as f64,
         );
-        assert!(count(|o| matches!(o, Outcome::Solved(_))) > numbers.len() / 2);
+        assert!(won > numbers.len() / 3);
+    }
+
+    #[test]
+    fn hints_redeal_once_the_deal_is_played_out() {
+        let game = Game::deal(3614, Rules::Aces);
+        let Outcome::Redeal(moves) = solve(&game) else { panic!("no win in the first deal") };
+        assert_eq!(moves.last(), Some(&Move::Redeal));
+        assert!(moves.len() > 1, "plays the deal out first");
     }
 
     #[test]

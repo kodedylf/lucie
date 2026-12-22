@@ -40,7 +40,7 @@ pub enum Rules {
     /// The Roed house rules. The card left over after seventeen fans of three
     /// goes home first and sets the starting rank for every suit, which runs on
     /// from king to ace. In the fans a card goes on the next higher or the next
-    /// lower card of its suit, and kings and aces are neighbours.
+    /// lower card of its suit, and kings and aces are neighbours. No merci.
     #[serde(alias = "Leftover")]
     House,
 }
@@ -171,8 +171,9 @@ impl Game {
     }
 
     /// The one covered card may be pulled out once the last deal is in play.
+    /// The house rules have no merci.
     pub fn merci_available(&self) -> bool {
-        self.redeals_left == 0 && !self.merci_used
+        self.rules == Rules::Aces && self.redeals_left == 0 && !self.merci_used
     }
 
     /// Whether the player may pick this card up at all.
@@ -429,5 +430,15 @@ mod tests {
         assert!(!g.can_move(card(H, 13), Pile::Foundation(H as usize)));
         g.rules = Rules::Aces;
         assert!(!g.can_move(card(H, 13), Pile::Fan(1)));
+    }
+
+    #[test]
+    fn house_rules_have_no_merci() {
+        let mut g = Game::deal(7, Rules::House);
+        g.redeal();
+        g.redeal();
+        assert!(!g.merci_available());
+        let covered = *g.fans.iter().find(|f| f.len() > 1).unwrap().first().unwrap();
+        assert!(!g.is_movable(covered));
     }
 }

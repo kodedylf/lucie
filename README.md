@@ -33,6 +33,7 @@ The new game panel also offers the Roed family's house rules:
 - In the fans a card goes on the next higher or the next lower card of its
   suit, so 5♣ may go on 4♣ as well as on 6♣. A king and an ace of the same suit
   count as neighbours.
+- There is no merci.
 
 A deal number gives the same cards under either rules, and statistics are kept
 separately for each.
@@ -40,10 +41,11 @@ separately for each.
 ## Features
 
 - 100,000 numbered deals; each one, with its redeals, is the same every time
-- Hints come from a built-in solver that also plans redeals and the merci, so
-  they lead to a win and not just to a legal move. Like a player, it only
-  redeals once no card can make a move that gets anywhere. Close to nine in
-  ten deals can be won, and more under the house rules.
+- Hints come from a built-in solver, so they lead to a win and not just to a
+  legal move. Like a player, it cannot see how a redeal will fall: until the
+  last deal it plays the current one out, leaving as many cards home as it
+  can, and then suggests the redeal. In the last deal it finds a win if there
+  is one, using the merci when the rules allow it.
 - Drag cards, or click one to send it to its spot
 - Cards that fit their foundation go home by themselves
 - Unlimited undo, and restarting the same deal

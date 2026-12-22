@@ -475,7 +475,7 @@ impl App {
             return;
         }
         if let Some(&step) = self.plan.first() {
-            self.hint = Some((step, now));
+            self.show_hint(step, now);
             return;
         }
         self.clear_messages();
@@ -488,6 +488,13 @@ impl App {
             ctx.request_repaint();
         });
         self.search = Some((receiver, now));
+    }
+
+    fn show_hint(&mut self, step: Move, now: f64) {
+        self.hint = Some((step, now));
+        if step == Move::Redeal {
+            self.toast = Some(("Nothing more to do in this deal. Redeal.", now));
+        }
     }
 
     fn poll_hint(&mut self, now: f64) -> bool {
@@ -505,12 +512,15 @@ impl App {
         };
         self.clear_messages();
         match outcome {
-            Outcome::Solved(plan) => {
-                self.hint = plan.first().map(|&step| (step, now));
+            Outcome::Solved(plan) | Outcome::Redeal(plan) => {
+                if let Some(&step) = plan.first() {
+                    self.show_hint(step, now);
+                }
                 self.plan = plan;
             }
+            // Only ever said in the last deal, where nothing is left to chance.
             Outcome::Impossible => {
-                self.toast = Some(("No winning line from here. Undo a few moves and try again.", now));
+                self.toast = Some(("This can no longer be won. Undo a few moves and try again.", now));
             }
             Outcome::Unknown => {
                 self.toast = Some(("No winning line found. Undoing a few moves may help.", now));
@@ -1565,8 +1575,11 @@ mod tests {
 
     /// Press H and make the suggested move, over and over, until the game is won.
     fn follow_hints(rules: Rules) {
+        // A deal the hints win, by way of at least one redeal.
         let number = (1..)
-            .find(|&n| matches!(solver::solve(&Game::deal(n, rules)), Outcome::Solved(_)))
+            .find(|&n| {
+                solver::follow(&Game::deal(n, rules)).is_some_and(|line| line.contains(&Move::Redeal))
+            })
             .unwrap();
         let mut p = Player::new(Game::deal(number, rules));
         p.app.save.rules = rules;
@@ -1580,6 +1593,9 @@ mod tests {
                 p.frame(vec![]);
             }
             let (step, _) = p.app.hint.expect("the deal can be won");
+            if step == Move::Redeal {
+                assert!(p.app.toast.is_some_and(|t| t.0.contains("Redeal")));
+            }
             let time = p.time;
             match step {
                 Move::Play { card, to } => assert!(p.app.play(time, card, to)),
